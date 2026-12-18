@@ -128,28 +128,82 @@
   })();
 
   // ------------------------------------------------------------ home
+  // small inline visuals for the overview (decorative; every number is also shown as text)
+  function spark(values, color) {
+    const v = values.filter(Number.isFinite);
+    if (v.length < 2) return "";
+    const max = Math.max(...v), min = Math.min(...v), span = max - min || 1, W = 100, H = 30;
+    const pts = v.map((x, i) => [i / (v.length - 1) * W, H - 3 - (x - min) / span * (H - 6)]);
+    const line = pts.map((q) => q.map((n) => n.toFixed(1)).join(",")).join(" ");
+    const gid = "g" + Math.random().toString(36).slice(2, 8);
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${gid}" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" style="stop-color:${color};stop-opacity:.22"/><stop offset="1" style="stop-color:${color};stop-opacity:0"/></linearGradient></defs>
+      <polygon points="0,${H} ${line} ${W},${H}" fill="url(#${gid})"/>
+      <polyline points="${line}" style="fill:none;stroke:${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+  function donut(parts, center, sub) {
+    const R = 80, C = 2 * Math.PI * R, total = parts.reduce((a, p) => a + Math.max(p.v, 0), 0) || 1, gap = parts.length > 1 ? 3 : 0;
+    let off = 0;
+    const segs = parts.map((p) => {
+      const len = Math.max(p.v, 0) / total * C, seg = Math.max(len - gap, 0);
+      const s = `<circle cx="100" cy="100" r="${R}" style="fill:none;stroke:${p.c}" stroke-width="22" stroke-dasharray="${seg.toFixed(2)} ${(C - seg).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 100 100)"><title>${esc(p.label)}</title></circle>`;
+      off += len; return s;
+    }).join("");
+    return `<svg viewBox="0 0 200 200" role="img" aria-label="${esc(sub)}"><circle cx="100" cy="100" r="${R}" style="fill:none;stroke:var(--surface-3)" stroke-width="22"/>${segs}
+      <text class="c1" x="100" y="100" text-anchor="middle">${esc(center)}</text><text class="c2" x="100" y="122" text-anchor="middle">${esc(sub)}</text></svg>`;
+  }
+  function miniRing(pct) {
+    const R = 14, C = 2 * Math.PI * R, k = Math.min(Math.max(pct, 0), 1);
+    return `<svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="${R}" style="fill:none;stroke:var(--surface-3)" stroke-width="5"/>
+      <circle cx="18" cy="18" r="${R}" style="fill:none;stroke:var(--brand-3)" stroke-width="5" stroke-linecap="round" stroke-dasharray="${(k * C).toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 18 18)"/></svg>`;
+  }
+
+  // ------------------------------------------------------------ home
   async function loadHome() {
     const cid = state.cid;
-    const o = await api(`/api/${cid}/overview`);
+    const [o, t] = await Promise.all([api(`/api/${cid}/overview`), api(`/api/${cid}/trend`).catch(() => null)]);
     if (cid !== state.cid) return; // customer switched while loading
     state.overview = o;
     const s = o.safe_to_spend, b = o.baskets, p = o.profile;
     const cust = state.customers.find((c) => c.id === cid) || { name: cid };
     const days = s.days_left;
     const hour = new Date().getHours(), part = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-    $("#hello").innerHTML = `<h1>${part}, ${esc(cust.name)}</h1>
+    $("#hello").innerHTML = `<div><h1>${part}, ${esc(cust.name)}</h1>
       <p><span>${icon("cal", "ic sm")}${esc(longDate(s.today))}</span>
-      <span>${icon("wallet", "ic sm")}Next payday ${days <= 1 ? "<b>tomorrow</b>" : `in <b>${days} days</b>`}</span></p>`;
+      <span>${icon("wallet", "ic sm")}Next payday ${days <= 1 ? "<b>tomorrow</b>" : `in <b>${days} days</b>`}</span></p></div>
+      <div class="greet-actions"><button class="ghost" type="button" data-goto="whatif">${icon("calc")}Simulate savings</button>
+      <button class="primary" type="button" data-goto="coach">${icon("chat")}Ask your coach</button></div>`;
     countUp($("#sts-week"), s.safe_this_week);
+
+    // next 7 days: daily allowance until payday, then the usual allowance of the next cycle
+    const d0 = new Date(s.today + "T12:00:00");
+    $("#sts-days").innerHTML = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(d0); d.setDate(d0.getDate() + i);
+      const pay = i === days, after = i > days;
+      const amt = i < days ? Math.max(s.safe_per_day, 0) : s.next_cycle_daily_estimate;
+      const name = i === 0 ? "Today" : d.toLocaleDateString("en-GB", { weekday: "short" });
+      return `<li class="${i === 0 ? "today" : ""}${pay ? " pay" : ""}${after ? " next" : ""}" aria-label="${esc(longDate(d.toISOString().slice(0, 10)))}: ${pay ? "payday, " : ""}${fmt(amt)}">
+        <small>${pay ? "Payday" : name}</small><span>${d.getDate()}</span><b>${fmt(amt)}</b></li>`;
+    }).join("");
+
     const rate = p.features && Number.isFinite(p.features.savings_rate) ? p.features.savings_rate : null;
+    // last six full months (the current month is still in progress, so it would always look like a drop)
+    const full = t && t.months ? t.months.length - (String(t.months[t.months.length - 1]).startsWith(s.today.slice(0, 7)) ? 1 : 0) : 0;
+    const months = t && t.months ? t.months.slice(Math.max(full - 6, 0), full) : [];
+    const sr = (k) => t && t.series && t.series[k] ? t.series[k].slice(Math.max(full - 6, 0), full) : [];
+    const monthly = months.map((_, i) => ["regular", "irregular", "everyday"].reduce((a, k) => a + (sr(k)[i] || 0), 0));
+    const spendPct = b.income_monthly_avg > 0 ? b.spending_monthly_avg / b.income_monthly_avg : null;
     const kpis = [
-      ["wallet", "Spent this month", fmt(o.month_to_date), `${longDate(s.today, { month: "long" })} so far`],
-      ["cup", "Everyday spending", fmt(o.everyday_monthly), "avg per month"],
-      ["trend", "Income", fmt(b.income_monthly_avg), "avg per month"],
-      ["piggy", "Savings rate", rate === null ? "–" : `${Math.round(rate * 100)}%`, "of income kept"],
+      ["wallet", "Spent this month", fmt(o.month_to_date), `${longDate(s.today, { month: "long" })} so far`, spark(monthly, "var(--brand-2)")],
+      ["cup", "Everyday spending", fmt(o.everyday_monthly), "avg per month", spark(sr("everyday"), "var(--b-everyday)")],
+      ["trend", "Income", fmt(b.income_monthly_avg), spendPct === null ? "avg per month" : `${Math.round(spendPct * 100)}% of it spent`,
+        spendPct === null ? "" : `<div class="ratio" aria-hidden="true"><i style="width:${Math.min(spendPct, 1) * 100}%"></i></div>`],
+      ["piggy", "Savings rate", rate === null ? "–" : `${Math.round(rate * 100)}%`, "of income kept",
+        rate === null ? "" : `<div class="ring-mini">${miniRing(rate)}<span>${rate >= 0.1 ? "Above the 10% guideline" : "Below the 10% guideline"}</span></div>`],
     ];
-    $("#kpis").innerHTML = kpis.map(([ic, label, val, sub]) => `<div class="kpi"><div class="kpi-top">${icon(ic)}<span>${label}</span></div>
-      <div><b>${val}</b><small>${sub}</small></div></div>`).join("");
+    $("#kpis").innerHTML = kpis.map(([ic, label, val, sub, viz]) => `<div class="kpi"><div class="kpi-top">${icon(ic)}<span>${label}</span></div>
+      <div><b>${val}</b><small>${sub}</small></div>${viz && viz.startsWith("<svg") ? `<div class="viz-mini">${viz}</div>` : viz}</div>`).join("");
+
     const st = { comfortable: ["On track", "var(--mint)"], tight: ["Tight", "#f0b429"], over: ["Over budget", "#ff8a80"] }[s.status] || ["", "transparent"];
     $("#sts-status").innerHTML = st[0] ? `<span class="status"><i style="background:${st[1]}"></i>${st[0]}</span>` : "";
     $("#sts-sub").innerHTML = `${fmt(Math.max(s.safe_per_day, 0))} per day until payday` +
@@ -166,19 +220,20 @@
       <p class="explain"><b>Safe-to-spend</b> is the amount left for discretionary spending once essential costs and your savings goal have been set aside. ${s.week_includes_days_after_payday ? `This week includes ${s.week_includes_days_after_payday} day(s) after payday, estimated from your usual daily allowance.` : ""}</p>`;
 
     $("#bk-period").textContent = `Average month, ${b.period} · income ${fmt(b.income_monthly_avg)}`;
-    $("#bk-bar").innerHTML = b.baskets.map((x) => `<div style="flex:${Math.max(x.total, 0)};background:${BKC[x.id]}" title="${esc(x.label)}"></div>`).join("") +
-      (b.left_over_monthly_avg > 0 ? `<div style="flex:${b.left_over_monthly_avg * b.months};background:var(--surface-2)" title="Left over"></div>` : "");
+    const parts = b.baskets.map((x) => ({ v: x.monthly_avg, c: BKC[x.id], label: x.label }));
+    if (b.left_over_monthly_avg > 0) parts.push({ v: b.left_over_monthly_avg, c: "var(--surface-3)", label: "Remaining" });
+    $("#bk-ring").innerHTML = donut(parts, fmt(b.spending_monthly_avg), "spent per month");
     $("#bk-list").innerHTML = b.baskets.map((x) => `<li><span class="dot" style="background:${BKC[x.id]}"></span>
       <span>${esc(x.label)}<small>${x.top_categories.slice(0, 3).map((c) => esc(c.name)).join(", ") || "Nothing yet"}</small></span>
       <b>${fmt(x.monthly_avg)}<em>${Math.round(x.share_of_spending || 0)}% of spending</em></b>
       <span class="share-bar" aria-hidden="true"><i style="width:${Math.min(Math.max(x.share_of_spending || 0, 0), 100)}%;background:${BKC[x.id]}"></i></span></li>`).join("") +
-      `<li><span class="dot" style="background:var(--surface-2);border:1px solid var(--line)"></span><span>Remaining<small>${b.left_over_monthly_avg >= 0 ? "Available to save or carry forward" : "Spending was above income"}</small></span><b>${fmt(b.left_over_monthly_avg)}</b></li>`;
+      `<li><span class="dot" style="background:var(--surface-3);border:1px solid var(--line-2)"></span><span>Remaining<small>${b.left_over_monthly_avg >= 0 ? "Available to save or carry forward" : "Spending was above income"}</small></span><b>${fmt(b.left_over_monthly_avg)}</b></li>`;
 
-    $("#persona-card").innerHTML = `<div class="card-head"><h2>Spending profile</h2></div>
+    $("#persona-card").innerHTML = `<div class="p-hero"><div class="card-head"><h2>Spending profile</h2></div>
       <div class="p-row"><span class="badge-ic">${icon("spark")}</span><div><h3>${esc(p.archetype.replace(/^The /, ""))}</h3><small class="muted">Secondary trait: ${esc(p.secondary.replace(/^The /, ""))}</small></div></div>
-      <p class="muted small" style="margin:10px 0 0">${esc(p.description)}</p>
-      <ul>${p.traits.slice(0, 4).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
-      <button class="link" data-ask="What kind of spender am I, and what's one habit I could change?">Discuss with your coach${icon("arrow", "ic sm")}</button>`;
+      <p class="p-desc">${esc(p.description)}</p></div>
+      <div class="p-body"><ul>${p.traits.slice(0, 4).map((x) => `<li>${icon("check")}<span>${esc(x)}</span></li>`).join("")}</ul>
+      <button class="link" data-ask="What kind of spender am I, and what's one habit I could change?">Discuss with your coach${icon("arrow", "ic sm")}</button></div>`;
     $("#nudges").innerHTML = o.nudges.length ? o.nudges.map((n) => `<li>${icon("info", "ic sm")}<span>${esc(n)}</span></li>`).join("")
       : `<li>${icon("shield", "ic sm")}<span>No unusual activity this month.</span></li>`;
     $("#home-chips").innerHTML = STARTERS.slice(0, 4).map((q) => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("");
