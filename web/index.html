@@ -35,6 +35,12 @@
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h11v4"/><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M16 13h.01"/></symbol>
+    <symbol id="i-cup" viewBox="0 0 24 24"><path d="M5 8h11v6a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5z"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16"/><path d="M8 3v2M11 3v2"/></symbol>
+    <symbol id="i-trend" viewBox="0 0 24 24"><path d="m4 16 5-5 4 3 7-7"/><path d="M15 7h5v5"/></symbol>
+    <symbol id="i-piggy" viewBox="0 0 24 24"><path d="M5 11a6 5 0 0 1 6-5h3a6 5 0 0 1 6 5v1l1.5 1v3H19l-1 3h-3v-2h-4v2H8l-1-3a5 5 0 0 1-2-4z"/><path d="M15.5 10h.01"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></symbol>
   </defs>
 </svg>
 
@@ -45,6 +51,7 @@
       <div><b>Moneywise</b><small>Personal Finance Coach</small></div>
     </div>
     <div class="appbar-actions">
+      <span class="ai-pill" id="ai-pill" hidden></span>
       <label class="profile"><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg><select id="customer" aria-label="Customer profile (demo)"></select></label>
       <button id="theme" class="icon-btn" type="button" aria-label="Toggle dark mode"><svg class="ic" aria-hidden="true"><use href="#i-moon"/></svg></button>
     </div>
@@ -53,17 +60,19 @@
   <main id="main" tabindex="-1">
     <!-- OVERVIEW -->
     <section id="tab-home" class="tab active">
-      <p class="hello" id="hello"></p>
+      <header class="greet" id="hello"></header>
 
       <article class="card hero" id="sts-card">
         <div class="hero-top"><span class="eyebrow">Safe to spend this week</span><span id="sts-status"></span></div>
-        <div class="hero-num" id="sts-week">–</div>
+        <div class="hero-num" id="sts-week"></div>
         <div class="hero-sub" id="sts-sub"></div>
         <div class="meter" aria-hidden="true"><div class="meter-fill" id="sts-meter"></div><div class="meter-mark" id="sts-mark"></div></div>
         <div class="meter-legend"><span id="sts-meter-l"></span><span id="sts-meter-r"></span></div>
-        <button class="hero-link" id="sts-how" aria-expanded="false">How is this calculated?</button>
+        <button class="hero-link" id="sts-how" type="button" aria-expanded="false" aria-controls="sts-detail">How is this calculated?</button>
         <div id="sts-detail" class="hidden"></div>
       </article>
+
+      <section class="kpi-grid" id="kpis" aria-label="Key figures"></section>
 
       <article class="card" id="bk-card">
         <div class="card-head"><h2>Spending structure</h2><button class="link" data-goto="baskets">Details<svg class="ic sm" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
@@ -87,7 +96,11 @@
 
     <!-- COACH -->
     <section id="tab-coach" class="tab chat-tab">
-      <div class="trust"><svg class="ic sm" aria-hidden="true"><use href="#i-shield"/></svg><span>Answers are calculated from your own transactions. General guidance, not investment advice.</span></div>
+      <div class="coach-head">
+        <span class="avatar" aria-hidden="true"></span>
+        <div><b>Moneywise coach</b><small id="coach-sub">Answers are calculated from your own transactions</small></div>
+        <span class="coach-badge"><svg class="ic sm" aria-hidden="true"><use href="#i-shield"/></svg>Not investment advice</span>
+      </div>
       <div class="chat" id="chat" aria-live="polite"></div>
       <form class="composer" id="composer">
         <input id="msg" autocomplete="off" enterkeyhint="send" maxlength="1000" placeholder="Ask about your finances" aria-label="Message">
@@ -126,7 +139,7 @@
             <option value="weekday">Weekday</option><option value="source_bank">Bank</option></select></label>
           <label>Spending type<select id="ex-basket"><option value="">All</option><option value="regular">Fixed essentials</option>
             <option value="irregular">Irregular essentials</option><option value="everyday">Everyday spending</option></select></label>
-          <label>Search<input id="ex-q" type="search" maxlength="100" placeholder="Merchant or category"></label>
+          <label>Search<input id="ex-q" type="search" maxlength="100" placeholder="e.g. Wolt, Taxi"></label>
         </div>
         <label class="switch"><input type="checkbox" id="ex-banks" checked><span></span>Include accounts in other banks (PSD2)</label>
         <div class="ex-total" id="ex-total"></div>
@@ -144,6 +157,9 @@
       <article class="card" id="wi-inputs">
         <label class="field">Reduce spending on<select id="wi-cat"></select></label>
         <label class="field"><span class="field-row">Reduction<b id="wi-pct-l">20 %</b></span><input type="range" id="wi-pct" min="5" max="100" step="5" value="20"></label>
+        <div class="presets" id="wi-presets" role="group" aria-label="Quick reduction">
+          <button type="button" data-pct="10">10 %</button><button type="button" data-pct="20" class="on">20 %</button>
+          <button type="button" data-pct="30">30 %</button><button type="button" data-pct="50">50 %</button></div>
         <label class="field">Where would the savings go?
           <select id="wi-ret"><option value="0">Current account (0 %)</option>
             <option value="0.03" selected>Savings account (approx. 3 %)</option><option value="0.06">Long-term fund (approx. 6 %, value may fall)</option></select></label>
@@ -160,6 +176,10 @@
     <button data-tab="baskets"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg>Structure</button>
     <button data-tab="explore"><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg>Analyse</button>
     <button data-tab="whatif"><svg class="ic" aria-hidden="true"><use href="#i-calc"/></svg>Simulate</button>
+    <div class="side-foot">
+      <p><svg class="ic sm" aria-hidden="true"><use href="#i-lock"/></svg><span>Your data stays with your bank. The AI reads only the figures it needs.</span></p>
+      <p><svg class="ic sm" aria-hidden="true"><use href="#i-shield"/></svg><span>General guidance, not investment advice.</span></p>
+    </div>
   </nav>
 </div>
 <div id="tip" class="tip" role="tooltip"></div>

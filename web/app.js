@@ -38,6 +38,23 @@
       <button class="primary" type="button">Try again</button></article>`;
     el.querySelector("button").addEventListener("click", retry);
   }
+  const PROVIDERS = { claude: "Claude", gemini: "Gemini", groq: "Groq" };
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  function countUp(el, value) { // animate a headline number; respects reduced motion
+    if (reduceMotion.matches || !Number.isFinite(value)) { el.textContent = fmt(value); return; }
+    const t0 = performance.now(), dur = 650, from = 0;
+    cancelAnimationFrame(el._raf);
+    const step = (t) => {
+      const k = Math.min((t - t0) / dur, 1), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = fmt(k < 1 ? Math.round(from + (value - from) * e) : value);
+      if (k < 1) el._raf = requestAnimationFrame(step);
+    };
+    el._raf = requestAnimationFrame(step);
+  }
+  const longDate = (iso, opts = { weekday: "long", day: "numeric", month: "long" }) => {
+    const d = new Date(iso + "T12:00:00"); return isNaN(d) ? iso : d.toLocaleDateString("en-GB", opts);
+  };
+  const initials = (name) => String(name || "?").replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
   let toastTimer;
   function toast(msg, kind = "") {
     const t = $("#toast"); t.textContent = msg; t.className = "toast on " + kind;
@@ -80,7 +97,8 @@
       on ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
     });
     if (!keepHash && location.hash.slice(1).split("?")[0] !== tab) history.replaceState(null, "", "#" + tab);
-    scrollTo(0, tab === "coach" ? document.body.scrollHeight : 0);
+    // coach: jump to the latest message once a conversation exists; otherwise start at the top
+    scrollTo(0, tab === "coach" && $("#chat").children.length > 1 ? document.body.scrollHeight : 0);
     if (state.cid && !state.loaded[tab]) { state.loaded[tab] = true; loadTab(tab); }
     requestAnimationFrame(Charts.refresh); // charts drawn while hidden get their real width now
     if (tab === "coach" && matchMedia("(hover: hover)").matches) setTimeout(() => $("#msg").focus(), 50);
@@ -118,8 +136,20 @@
     const s = o.safe_to_spend, b = o.baskets, p = o.profile;
     const cust = state.customers.find((c) => c.id === cid) || { name: cid };
     const days = s.days_left;
-    $("#hello").innerHTML = `Hello ${esc(cust.name)}. Your next payday is ${days <= 1 ? "<b>tomorrow</b>" : `in <b>${days} days</b>`}.`;
-    $("#sts-week").textContent = fmt(s.safe_this_week);
+    const hour = new Date().getHours(), part = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    $("#hello").innerHTML = `<h1>${part}, ${esc(cust.name)}</h1>
+      <p><span>${icon("cal", "ic sm")}${esc(longDate(s.today))}</span>
+      <span>${icon("wallet", "ic sm")}Next payday ${days <= 1 ? "<b>tomorrow</b>" : `in <b>${days} days</b>`}</span></p>`;
+    countUp($("#sts-week"), s.safe_this_week);
+    const rate = p.features && Number.isFinite(p.features.savings_rate) ? p.features.savings_rate : null;
+    const kpis = [
+      ["wallet", "Spent this month", fmt(o.month_to_date), `${longDate(s.today, { month: "long" })} so far`],
+      ["cup", "Everyday spending", fmt(o.everyday_monthly), "avg per month"],
+      ["trend", "Income", fmt(b.income_monthly_avg), "avg per month"],
+      ["piggy", "Savings rate", rate === null ? "–" : `${Math.round(rate * 100)}%`, "of income kept"],
+    ];
+    $("#kpis").innerHTML = kpis.map(([ic, label, val, sub]) => `<div class="kpi"><div class="kpi-top">${icon(ic)}<span>${label}</span></div>
+      <div><b>${val}</b><small>${sub}</small></div></div>`).join("");
     const st = { comfortable: ["On track", "var(--mint)"], tight: ["Tight", "#f0b429"], over: ["Over budget", "#ff8a80"] }[s.status] || ["", "transparent"];
     $("#sts-status").innerHTML = st[0] ? `<span class="status"><i style="background:${st[1]}"></i>${st[0]}</span>` : "";
     $("#sts-sub").innerHTML = `${fmt(Math.max(s.safe_per_day, 0))} per day until payday` +
@@ -140,7 +170,8 @@
       (b.left_over_monthly_avg > 0 ? `<div style="flex:${b.left_over_monthly_avg * b.months};background:var(--surface-2)" title="Left over"></div>` : "");
     $("#bk-list").innerHTML = b.baskets.map((x) => `<li><span class="dot" style="background:${BKC[x.id]}"></span>
       <span>${esc(x.label)}<small>${x.top_categories.slice(0, 3).map((c) => esc(c.name)).join(", ") || "Nothing yet"}</small></span>
-      <b>${fmt(x.monthly_avg)}</b></li>`).join("") +
+      <b>${fmt(x.monthly_avg)}<em>${Math.round(x.share_of_spending || 0)}% of spending</em></b>
+      <span class="share-bar" aria-hidden="true"><i style="width:${Math.min(Math.max(x.share_of_spending || 0, 0), 100)}%;background:${BKC[x.id]}"></i></span></li>`).join("") +
       `<li><span class="dot" style="background:var(--surface-2);border:1px solid var(--line)"></span><span>Remaining<small>${b.left_over_monthly_avg >= 0 ? "Available to save or carry forward" : "Spending was above income"}</small></span><b>${fmt(b.left_over_monthly_avg)}</b></li>`;
 
     $("#persona-card").innerHTML = `<div class="card-head"><h2>Spending profile</h2></div>
@@ -171,10 +202,13 @@
   function greet() {
     $("#chat").innerHTML = "";
     const cust = state.customers.find((c) => c.id === state.cid) || { name: "" };
-    bubble("bot", md(`Hello ${cust.name}. I'm Moneywise, your personal finance coach. I can analyse your transactions and answer questions in Finnish, Swedish or English.\n\nChoose a question or type your own:`) +
-      `<div class="chips">${STARTERS.map((q) => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>` +
-      `<div class="meta">${icon("shield", "ic sm")}${state.ai ? `AI coach (${{ gemini: "Gemini", groq: "Groq" }[state.provider] || "Claude"}) · figures calculated from your data`
-        : "Offline mode · answers the core questions in English and Finnish"}</div>`);
+    const SI = ["wallet", "spark", "shield", "piggy", "chart", "trend"];
+    const w = bubble("bot", `<div class="welcome"><h3>Hi ${esc(cust.name)}, how can I help?</h3>
+      <p>I analyse your own transactions and explain them in plain language, in English, Finnish or Swedish. Pick a question or type your own.</p>
+      <div class="starter-grid">${STARTERS.map((q, i) => `<button class="chip starter" data-ask="${esc(q)}">${icon(SI[i % SI.length])}<span>${esc(q)}</span></button>`).join("")}</div>
+      <div class="meta">${icon("shield", "ic sm")}${state.ai ? `AI coach (${PROVIDERS[state.provider] || "AI"}) · every figure is calculated from your data`
+        : "Offline mode · answers the core questions in English and Finnish"}</div></div>`);
+    w.classList.add("welcome-msg");
   }
   function setSending(on) {
     state.sending = on;
@@ -241,6 +275,7 @@
         s.dataset.was = s.value;
         toast(`${s.dataset.cat} moved to ${BK[s.value]}.`, "ok");
         state.loaded = { baskets: true, coach: true, home: true }; // the other views refresh on next visit
+        state.catMap = null;
         loadTab("home"); loadTab("baskets");
       } catch (e) {
         s.value = s.dataset.was; toast("Could not save the change. " + e.message, "bad");
@@ -257,6 +292,12 @@
     if (basket) params.set("basket", basket);
     $("#tab-explore").setAttribute("aria-busy", "true");
     try {
+      // category -> basket, so category bars use the same colours as the rest of the app
+      if (!state.catMap || state.catMapFor !== cid) {
+        const cats = await api(`/api/${cid}/categories`);
+        state.catMap = Object.fromEntries(cats.map((c) => [c.category, c.basket])); state.catMapFor = cid;
+      }
+      const catMap = state.catMap;
       let r;
       if (q) {
         params.set("merchant", q);
@@ -269,11 +310,18 @@
       const tx = await api(`/api/${cid}/transactions?${tp}`);
       if (seq !== exSeq || cid !== state.cid) return; // a newer filter change already won
       $("#ex-total").innerHTML = `<b>${fmt(r.total)}</b>${r.count} purchase${r.count === 1 ? "" : "s"} · avg ${fmt(r.avg_ticket)} · ${esc(r.period)}`;
-      if (r.chart && $("#ex-group").value === "basket") r.chart.labels = r.chart.labels.map((l) => BK[l] || l);
+      const grp = $("#ex-group").value;
+      if (r.chart && grp === "basket") { r.chart.colors = r.chart.labels.map((l) => BKC[l]); r.chart.labels = r.chart.labels.map((l) => BK[l] || l); }
+      if (r.chart && grp === "category" && catMap) r.chart.colors = r.chart.labels.map((l) => BKC[catMap[l]] || "var(--b-regular)");
       Charts.render(r.chart, $("#ex-chart"));
-      $("#ex-txns").innerHTML = tx.map((t) => `<li><span class="dot" style="background:${BKC[t.basket]}"></span>
-        <span>${esc(t.merchant)}${t.bank !== "S-Pankki" ? `<span class="badge">${esc(t.bank)}</span>` : ""}<small>${esc(t.date)} · ${esc(t.category)}${/is usually|Matched/.test(t.why) ? "" : " · " + esc(t.why)}</small></span>
-        <span class="amt">${fmt(-t.amount)}</span></li>`).join("") || '<li class="muted">No transactions match these filters.</li>';
+      let lastDay = "";
+      $("#ex-txns").innerHTML = tx.map((t) => {
+        const head = t.date !== lastDay ? `<li class="day">${esc(longDate(t.date, { weekday: "short", day: "numeric", month: "short" }))}</li>` : "";
+        lastDay = t.date;
+        return head + `<li><span class="tx-ic" style="background:${BKC[t.basket]}" aria-hidden="true">${esc(initials(t.merchant))}</span>
+        <span>${esc(t.merchant)}${t.bank !== "S-Pankki" ? `<span class="badge">${esc(t.bank)}</span>` : ""}<small>${esc(t.category)} · ${esc(BK[t.basket] || "")}${/is usually|Matched/.test(t.why) ? "" : " · " + esc(t.why)}</small></span>
+        <span class="amt">${fmt(-t.amount)}</span></li>`;
+      }).join("") || '<li class="muted">No transactions match these filters.</li>';
     } finally { if (seq === exSeq) $("#tab-explore").removeAttribute("aria-busy"); }
   }
   const exploreSafe = () => guarded("explore", loadExplore);
@@ -316,7 +364,18 @@
   }
   const whatIfSafe = () => guarded("whatif", runWhatIf);
   ["#wi-cat", "#wi-ret"].forEach((s) => $(s).addEventListener("change", whatIfSafe));
-  let wiDeb; $("#wi-pct").addEventListener("input", () => { $("#wi-pct-l").textContent = $("#wi-pct").value + " %"; clearTimeout(wiDeb); wiDeb = setTimeout(whatIfSafe, 120); });
+  function paintSlider() {
+    const r = $("#wi-pct"), v = +r.value;
+    r.style.setProperty("--p", ((v - r.min) / (r.max - r.min) * 100) + "%");
+    $("#wi-pct-l").textContent = v + " %";
+    document.querySelectorAll("#wi-presets button").forEach((b) => b.classList.toggle("on", +b.dataset.pct === v));
+  }
+  let wiDeb; $("#wi-pct").addEventListener("input", () => { paintSlider(); clearTimeout(wiDeb); wiDeb = setTimeout(whatIfSafe, 120); });
+  $("#wi-presets").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-pct]"); if (!b) return;
+    $("#wi-pct").value = b.dataset.pct; paintSlider(); whatIfSafe();
+  });
+  paintSlider();
   $("#wi-ask").addEventListener("click", () => {
     const r = state.whatif; if (!r) return;
     go("coach"); send(`If I cut ${r.target} by ${r.reduce_pct}%, how would that change my week, and is that realistic for me?`);
@@ -369,6 +428,12 @@
     catch (e) { const box = document.createElement("div"); $("#tab-home").prepend(box); failCard(box, e, () => location.reload()); return; }
     if (!cs.length) { const box = document.createElement("div"); $("#tab-home").prepend(box); failCard(box, new Error("No customer data is available."), () => location.reload()); return; }
     state.customers = cs; state.ai = st.ai; state.provider = st.provider;
+    const pill = $("#ai-pill");
+    pill.hidden = false; pill.classList.toggle("off", !st.ai);
+    pill.innerHTML = `<i></i>${st.ai ? `AI coach · ${esc(PROVIDERS[st.provider] || st.provider)}` : "Offline coach"}`;
+    pill.title = st.ai && st.model ? `Model: ${st.model}` : "No AI key configured: rule-based answers";
+    $("#coach-sub").textContent = st.ai ? `Powered by ${PROVIDERS[st.provider] || "AI"} · every figure comes from your own transactions`
+      : "Offline mode · answers are calculated from your own transactions";
     $("#customer").innerHTML = cs.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.age ? ", " + c.age : ""}</option>`).join("");
     let saved = null; try { saved = localStorage.getItem(LS.cid); } catch (e) {}
     const cid = cs.some((c) => c.id === saved) ? saved : cs[0].id;
