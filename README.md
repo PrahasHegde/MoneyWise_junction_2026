@@ -5,6 +5,8 @@
 
 *Junction × S-Pankki challenge: “chat with your own money”.*
 
+**Live demo:** [money-wise-junction-2026.vercel.app](https://money-wise-junction-2026.vercel.app/#home). It works on both phones and laptops. Choose a demo customer (Aino, Mikko or Liisa) in the profile switcher.
+
 Moneywise is a mobile-first AI personal finance coach styled for S-Pankki’s S-mobiili. It lets people ask questions about their own transactions in plain language and teaches them where their money goes, using the **three baskets**.
 
 | Spending type (basket) | What’s in it | What the coach teaches |
@@ -34,8 +36,8 @@ python main.py                      # http://localhost:8931
 - **Several keys set:** the order is Claude, then Gemini, then Groq. Force one with `COACH_PROVIDER=claude`, `gemini`, `groq` or `offline`. All engines share the same tools, prompt and guardrails (`coach/agent.py`, `coach/gemini.py`, `coach/groq_engine.py`).
 - **Without a key:** the app still works. A rule-based offline coach answers the core questions, so a live demo can never break.
 - **On a phone:** run `HOST=0.0.0.0 python main.py`; it prints the address to open on a phone on the same Wi-Fi. On a phone you can also choose *Add to Home Screen* to get an app-like icon.
-- **Laptop or phone:** the layout adapts. Phones get bottom tabs; tablets get a wider single column; screens 1000 px and wider get a sidebar with multi-column dashboards.
-- **Deep links** (for embedding in S-mobiili): `/#coach?ask=How%20much%20did%20I%20spend%20on%20taxis%3F`, `/#whatif`, `/#baskets`.
+- **Laptop or phone:** the layout adapts. Phones get a light app bar and bottom tabs. Tablets (600 px and wider) get a wider column with four key-figure cards in a row. Screens 1024 px and wider get a dark-green sidebar (profile switcher, AI status, menu) and a multi-column dashboard.
+- **Deep links** (for embedding in S-mobiili): `/#home`, `/#coach`, `/#baskets`, `/#explore`, `/#whatif`, and `/#coach?ask=How%20much%20did%20I%20spend%20on%20taxis%3F`.
 
 ### Using the official dataset
 
@@ -63,6 +65,8 @@ The repository is ready for Vercel's Python runtime: `main.py` exposes the FastA
 2. Under **Project → Settings → Environment Variables**, add `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GROQ_API_KEY`. `.env.example` lists the other optional settings. Without a key, the deployment runs the offline coach.
 3. Deploy and open the URL. Check `/api/health`: it reports the active AI provider.
 
+The production deployment is at **https://money-wise-junction-2026.vercel.app/#home**. Pushes to `main` redeploy it automatically when the Vercel project is linked to this repository.
+
 Already configured:
 - `vercel.json` sets a 90 s function timeout (long enough for multi-tool AI answers), excludes tests, videos and `.env` files from the function bundle, and adds security headers.
 - `.vercelignore` keeps secrets and local files out of uploads.
@@ -77,7 +81,7 @@ Things to know about serverless:
 
 | Screen | What it does |
 |---|---|
-| **Overview** | Safe-to-spend this week with a calculation breakdown, the three baskets, spender type and personal nudges |
+| **Overview** | Safe-to-spend this week with a calculation breakdown and a 7-day allowance strip (payday highlighted), key figures with 6-month sparklines, a donut of the three baskets, spender type and personal insights |
 | **Coach** | Chat in Finnish, Swedish or English. The AI calls analytics tools, explains results, draws charts and suggests follow-up questions. Replies show which data was checked. |
 | **Structure** | Lessons for each basket, monthly trends and user-controlled reclassification (for example, “my gym is a must for me”) |
 | **Analyse** | Explore your data by period, category, merchant, weekday, bank or basket |
@@ -111,7 +115,7 @@ Spending is compared with the Finnish average from Statistics Finland’s Househ
 
 - **Financial literacy:** the three-basket model, plain-language concepts (sinking fund, compound interest, safe-to-spend) and visible calculations.
 - **Original AI integration:** a tool-using agent over the user’s own data, model-chosen charts and user-editable classifications.
-- **Mobile UX:** 390px-first, bottom tab bar, tap-to-ask chips, dark mode and a lightweight frontend.
+- **Mobile UX:** 390px-first with a full laptop layout, bottom tab bar, tap-to-ask chips, dark mode, installable as a home-screen app, and a lightweight frontend with no build step.
 - **Feasibility:** FastAPI + pandas, deterministic numbers, offline fallback and support for the official dataset through column mapping.
 - **S-mobiili fit:** embeddable web view, deep links and stateless JSON APIs per customer.
 
@@ -124,13 +128,15 @@ Spending is compared with the Finnish average from Statistics Finland’s Househ
 ## Project layout
 
 ```
-main.py               FastAPI server and API
+main.py               FastAPI server and API (also the Vercel entry point)
 coach/generate.py     synthetic S-Bank-like transactions (3 personas, PSD2 account)
 coach/data.py         loader and column mapping for the official dataset
 coach/analytics.py    baskets, safe-to-spend, what-if, persona, benchmarks, queries
 coach/benchmarks.py   Statistics Finland reference data
-coach/agent.py        AI tool-use agent and offline fallback
-web/                  mobile UI (index.html, app.js, charts.js, style.css)
-tests/                pytest suite (analytics, API, agent loop)
-demo/                 demo video
+coach/agent.py        AI tools, prompt, provider selection, Claude loop, offline fallback
+coach/gemini.py       Gemini engine
+coach/groq_engine.py  Groq engine
+web/                  UI (index.html, app.js, charts.js, style.css, manifest, icon)
+tests/                pytest suite (analytics, API, Claude and Groq loops)
+vercel.json           Vercel function settings and security headers
 ```
