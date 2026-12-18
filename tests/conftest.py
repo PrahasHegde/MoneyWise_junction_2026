@@ -5,6 +5,7 @@ import sys
 # Deterministic, offline test environment (set before the app is imported).
 os.environ["COACH_PROVIDER"] = "offline"
 os.environ["COACH_TODAY"] = "2026-11-14"
+os.environ["CHAT_RATE_LIMIT"] = "0"  # tests post many chats from one client
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402

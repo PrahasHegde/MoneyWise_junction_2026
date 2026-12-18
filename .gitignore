@@ -3,3 +3,7 @@ __pycache__/
 data/overrides.json
 DEVELOPER_GUIDE.md
 *.mp4
+.env.*
+!.env.example
+.vercel
+.pytest_cache/

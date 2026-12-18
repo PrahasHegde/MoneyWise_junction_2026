@@ -5,8 +5,12 @@
     regular: "var(--b-regular)", irregular: "var(--b-irregular)", everyday: "var(--b-everyday)" };
   const NS = "http://www.w3.org/2000/svg";
   const tip = () => document.getElementById("tip");
+  let CW = 340; // drawing width = the container's real width, so text stays the same size on phone and laptop
+  const live = new Set(); // rendered charts, redrawn when their width changes
 
   function fmt(v, unit) {
+    v = Number(v);
+    if (!Number.isFinite(v)) return "–";
     if (unit === "%") return `${(+v).toFixed(0)}%`;
     const a = Math.abs(v);
     const s = a >= 1000 ? Math.round(a).toLocaleString("en-US").replace(/,/g, " ") : a >= 100 ? a.toFixed(0) : a.toFixed(a % 1 ? 2 : 0);
@@ -21,7 +25,8 @@
   function bindTip(node, text) {
     const show = (e) => { const t = tip(); t.textContent = text; t.classList.add("on");
       const x = (e.touches ? e.touches[0].clientX : e.clientX), y = (e.touches ? e.touches[0].clientY : e.clientY);
-      t.style.left = Math.min(x + 10, innerWidth - t.offsetWidth - 8) + "px"; t.style.top = (y - 34) + "px"; };
+      t.style.left = Math.max(8, Math.min(x + 10, innerWidth - t.offsetWidth - 8)) + "px";
+      t.style.top = Math.max(8, y - t.offsetHeight - 10) + "px"; };
     node.addEventListener("pointerenter", show); node.addEventListener("pointermove", show);
     node.addEventListener("pointerleave", () => tip().classList.remove("on"));
     node.addEventListener("click", (e) => { show(e); setTimeout(() => tip().classList.remove("on"), 1600); });
@@ -35,7 +40,7 @@
 
   // horizontal bars - best for category names on a phone
   function bar(c, root) {
-    const n = c.labels.length, rowH = 30, W = 340, labelW = 118, valW = 58, pw = W - labelW - valW;
+    const n = c.labels.length, rowH = 30, W = CW, labelW = 118, valW = 58, pw = W - labelW - valW;
     const max = Math.max(...c.values.map(Math.abs), 1);
     const svg = el("svg", { class: "viz", viewBox: `0 0 ${W} ${n * rowH}`, role: "img", "aria-label": c.title }, root);
     c.labels.forEach((l, i) => {
@@ -48,7 +53,7 @@
   }
 
   function compare(c, root) {
-    const n = c.labels.length, rowH = 42, W = 340, labelW = 118, pw = W - labelW - 50;
+    const n = c.labels.length, rowH = 42, W = CW, labelW = 118, pw = W - labelW - 50;
     const max = Math.max(...c.values, ...(c.values2 || []), 1);
     const svg = el("svg", { class: "viz", viewBox: `0 0 ${W} ${n * rowH}`, role: "img", "aria-label": c.title }, root);
     c.labels.forEach((l, i) => {
@@ -66,7 +71,7 @@
   }
 
   function line(c, root) {
-    const W = 340, H = 170, L = 44, B = 22, T = 10, n = c.values.length;
+    const W = CW, H = 170, L = 44, B = 22, T = 10, n = c.values.length;
     const max = Math.max(...c.values, 1) * 1.1, min = Math.min(0, ...c.values);
     const x = (i) => L + (n === 1 ? 0 : i * (W - L - 8) / (n - 1)), y = (v) => T + (H - T - B) * (1 - (v - min) / (max - min));
     const svg = el("svg", { class: "viz", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": c.title }, root);
@@ -87,7 +92,7 @@
   }
 
   function donut(c, root) {
-    const W = 340, H = 150, cx = 75, cy = 75, R = 62, r = 40;
+    const W = CW, H = 150, cx = 75, cy = 75, R = 62, r = 40;
     const total = c.values.reduce((a, b) => a + b, 0) || 1;
     const svg = el("svg", { class: "viz", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": c.title }, root);
     let a0 = -Math.PI / 2;
@@ -110,7 +115,7 @@
 
   // waterfall as a list of horizontal steps (reads top-to-bottom like a receipt)
   function waterfall(c, root) {
-    const n = c.labels.length, rowH = 28, W = 340, labelW = 128, pw = W - labelW - 62;
+    const n = c.labels.length, rowH = 28, W = CW, labelW = 128, pw = W - labelW - 62;
     const start = c.values[0] || 1;
     const svg = el("svg", { class: "viz", viewBox: `0 0 ${W} ${n * rowH}`, role: "img", "aria-label": c.title }, root);
     let run = 0;
@@ -129,7 +134,7 @@
 
   // stacked monthly columns for the three baskets
   function stacked(c, root) {
-    const W = 340, H = 180, L = 40, B = 22, T = 8, n = c.labels.length, keys = Object.keys(c.series);
+    const W = CW, H = 180, L = 40, B = 22, T = 8, n = c.labels.length, keys = Object.keys(c.series);
     const totals = c.labels.map((_, i) => keys.reduce((s, k) => s + c.series[k][i], 0));
     const max = Math.max(...totals, 1) * 1.05, y = (v) => (H - T - B) * v / max;
     const svg = el("svg", { class: "viz", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": c.title || "Monthly baskets" }, root);
@@ -157,13 +162,31 @@
     root.appendChild(d);
   }
 
+  const valid = (c) => c && Array.isArray(c.labels) && c.labels.length &&
+    (c.type === "stacked" ? c.series && typeof c.series === "object" : Array.isArray(c.values) && c.values.length === c.labels.length);
+
+  function draw(c, root) {
+    root.innerHTML = "";
+    if (!valid(c)) { root.innerHTML = '<p class="muted small">Nothing to show for this selection.</p>'; return; }
+    const w = root.clientWidth;
+    CW = w ? Math.max(280, Math.min(Math.round(w), 900)) : 340;
+    root._chartW = w;
+    if (c.title) { const h = document.createElement("p"); h.className = "chart-title"; h.textContent = c.title; root.appendChild(h); }
+    try { ({ bar, line, donut, waterfall, compare, stacked }[c.type] || bar)(c, root); }
+    catch (e) { console.error(e); root.innerHTML = '<p class="muted small">This chart could not be drawn.</p>'; }
+  }
+  // redraw charts whose width changed (window resize, rotation, a hidden tab becoming visible)
+  function refresh() {
+    for (const root of live) {
+      if (!root.isConnected) { live.delete(root); continue; }
+      if (root.offsetParent && Math.abs(root.clientWidth - (root._chartW || 0)) > 4) draw(root._chart, root);
+    }
+  }
+  let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(refresh, 120); });
+  addEventListener("scroll", () => tip() && tip().classList.remove("on"), { passive: true });
+
   window.Charts = {
-    fmt,
-    render(c, root) {
-      root.innerHTML = "";
-      if (!c || !c.labels || !c.labels.length) { root.innerHTML = '<p class="muted small">Nothing to show for this selection.</p>'; return; }
-      if (c.title) { const h = document.createElement("p"); h.className = "chart-title"; h.textContent = c.title; root.appendChild(h); }
-      ({ bar, line, donut, waterfall, compare, stacked }[c.type] || bar)(c, root);
-    },
+    fmt, refresh,
+    render(c, root) { root._chart = c; live.add(root); draw(c, root); },
   };
 })();

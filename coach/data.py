@@ -59,8 +59,11 @@ def load_all() -> pd.DataFrame:
         df = pd.read_parquet(p) if p.suffix == ".parquet" else pd.read_csv(p)
         return _normalise(df)
     df = generate()
-    DATA_DIR.mkdir(exist_ok=True)
-    df.to_csv(DATA_DIR / "transactions.csv", index=False)
+    try:  # cache it for next start; skip quietly on a read-only disk (serverless)
+        DATA_DIR.mkdir(exist_ok=True)
+        df.to_csv(DATA_DIR / "transactions.csv", index=False)
+    except OSError:
+        pass
     return _normalise(df)
 
 

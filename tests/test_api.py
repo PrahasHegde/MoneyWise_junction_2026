@@ -62,3 +62,46 @@ def test_chat_response_escapes_nothing_dangerous_from_merchants():
     # merchant text is data; the API returns plain strings and the UI escapes them
     r = client.get("/api/aino/transactions?limit=3").json()
     assert all(isinstance(t["merchant"], str) for t in r)
+
+
+@pytest.mark.parametrize("path", [
+    "/api/aino/transactions?limit=-5", "/api/aino/transactions?limit=100000",
+    "/api/aino/whatif?reduce_pct=1000", "/api/aino/whatif?annual_return=5",
+])
+def test_out_of_range_params_are_422(path):
+    assert client.get(path).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/api/aino/whatif?basket=bogus", "/api/aino/explore?basket=bogus",
+                                  "/api/aino/explore?group_by=planet", "/api/aino/explore?period=2026-13"])
+def test_bad_filters_are_400(path):
+    assert client.get(path).status_code == 400
+
+
+def test_unknown_api_path_is_json_404():
+    r = client.get("/api/does/not/exist")
+    assert r.status_code == 404 and r.json()["detail"]
+
+
+def test_static_types_and_manifest():
+    assert "javascript" in client.get("/app.js").headers["content-type"]
+    assert client.get("/manifest.webmanifest").status_code == 200
+    assert client.get("/").headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.parametrize("q,expect", [
+    ("Paljonko käytin Woltiin tänä vuonna?", "Wolt"),
+    ("How much did I spend on bananas?", "couldn't find"),
+    ("What if I cut coffee by 0%?", "/month"),
+])
+def test_offline_coach_edge_questions(q, expect):
+    r = client.post("/api/chat", json={"customer_id": "aino", "message": q}).json()
+    assert expect in r["text"]
+
+
+def test_chat_rate_limit(monkeypatch):
+    monkeypatch.setattr(main, "CHAT_LIMIT", 2)
+    monkeypatch.setattr(main, "_chat_hits", {})
+    codes = [client.post("/api/chat", json={"customer_id": "aino", "message": "hi"},
+                         headers={"x-forwarded-for": "203.0.113.9"}).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]

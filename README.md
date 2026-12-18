@@ -24,9 +24,11 @@ python main.py                      # http://localhost:8931
 
 - **With Gemini (Google AI Studio):** get a key at https://aistudio.google.com/apikey and set `GEMINI_API_KEY` before starting. The default model is `gemini-3.8-flash` (override with `GEMINI_MODEL`). If your key can't use that model, the newest available Flash model is picked automatically.
 - **With Claude:** set `ANTHROPIC_API_KEY`. Uses `claude-opus-5-5` (override with `COACH_MODEL`; set reasoning effort with `COACH_EFFORT`, default `low` for fast chat).
-- **Both keys set:** Claude is used. Force one with `COACH_PROVIDER=gemini` or `COACH_PROVIDER=claude`. Both engines share the same tools, prompt and guardrails (`coach/agent.py`, `coach/gemini.py`).
+- **With Groq:** set `GROQ_API_KEY` (get one at https://console.groq.com/keys). Uses `openai/gpt-oss-120b` (override with `GROQ_MODEL`); if your key can't use it, the best available tool-capable model is picked automatically.
+- **Several keys set:** the order is Claude, then Gemini, then Groq. Force one with `COACH_PROVIDER=claude`, `gemini`, `groq` or `offline`. All engines share the same tools, prompt and guardrails (`coach/agent.py`, `coach/gemini.py`, `coach/groq_engine.py`).
 - **Without a key:** the app still works. A rule-based offline coach answers the core questions, so a live demo can never break.
-- **On a phone:** run `HOST=0.0.0.0 python main.py` and open `http://<laptop-ip>:8931` on the same Wi-Fi.
+- **On a phone:** run `HOST=0.0.0.0 python main.py`; it prints the address to open on a phone on the same Wi-Fi. On a phone you can also choose *Add to Home Screen* to get an app-like icon.
+- **Laptop or phone:** the layout adapts. Phones get bottom tabs; tablets get a wider single column; screens 1000 px and wider get a sidebar with multi-column dashboards.
 - **Deep links** (for embedding in S-mobiili): `/#coach?ask=How%20much%20did%20I%20spend%20on%20taxis%3F`, `/#whatif`, `/#baskets`.
 
 ### Using the official dataset
@@ -37,6 +39,32 @@ The app ships with a synthetic generator (`coach/generate.py`): three personas o
 3. If its column names differ, extend `COLUMN_MAP` in `coach/data.py`.
 
 Required columns are `customer_id`, `date` and `amount`. Unknown category names are mapped to baskets by keyword rules (Finnish and English).
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+## Deploy to Vercel
+
+The repository is ready for Vercel's Python runtime: `main.py` exposes the FastAPI `app`, and Vercel serves `web/` from its CDN. No build step is needed.
+
+1. Push the repository to GitHub, then go to [vercel.com/new](https://vercel.com/new) and import it. Keep the root directory and the default preset, which Vercel detects as FastAPI.
+   You can also use the CLI from the project folder: `npm i -g vercel`, then `vercel` (preview) and `vercel --prod`.
+2. Under **Project → Settings → Environment Variables**, add `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`. `.env.example` lists the other optional settings. Without a key, the deployment runs the offline coach.
+3. Deploy and open the URL. Check `/api/health`: it reports the active AI provider.
+
+Already configured:
+- `vercel.json` sets a 90 s function timeout (long enough for multi-tool AI answers), excludes tests, videos and `.env` files from the function bundle, and adds security headers.
+- `.vercelignore` keeps secrets and local files out of uploads.
+- `.python-version` pins Python 3.12.
+
+Things to know about serverless:
+- **Re-classifications** ("my gym is a must") are saved in `/tmp` on Vercel, the only writable place. They last while a function instance is warm, but not across cold starts or between instances. For permanent storage, connect a database such as Vercel KV or Postgres.
+- **Chat memory** (follow-up context) lives in instance memory as well. A cold start begins a fresh conversation.
+- **Cost protection:** `/api/chat` allows 20 messages per visitor per minute (`CHAT_RATE_LIMIT`), so a public link can't drain your API credits. Set a spend limit in your Anthropic or Google console as well.
 
 ## What's inside
 
@@ -89,7 +117,7 @@ Mikko's household has a spouse salary and grocery spending at another bank. Expl
 - **S-mobiili fit:** an embeddable web view, deep links (`#coach?ask=`), and stateless JSON APIs per customer.
 
 ## Quality
-- **46 automated tests** (`python -m pytest -q`) cover the calculations (baskets add up, safe-to-spend arithmetic, what-if maths, recurring detection, reclassification) and every API endpoint, including input validation and the offline coach.
+- **71 automated tests** (`python -m pytest -q`) cover the calculations (baskets add up, safe-to-spend arithmetic, what-if maths, recurring detection, reclassification, cache consistency), every API endpoint including input validation and rate limiting, the offline coach (English and Finnish), and the Claude tool loop with a mocked API.
 - Friendly errors everywhere: bad input returns `400`/`422` with a clear message, unexpected errors are logged and return a safe `500`, and the UI shows a retry card instead of breaking.
 - Limits: chat messages are capped at 1,000 characters, AI calls time out after 45 s, conversation memory is bounded, and the send button is locked while an answer is pending.
 - Health check: `GET /api/health`.
@@ -103,6 +131,6 @@ coach/analytics.py    baskets, safe-to-spend, what-if, persona, benchmarks, quer
 coach/benchmarks.py   Statistics Finland reference data
 coach/agent.py        Claude tool-use agent and offline fallback
 web/                  mobile UI (index.html, app.js, charts.js, style.css)
-tests/                pytest suite (analytics + API)
+tests/                pytest suite (analytics, API, agent loop)
 demo/                 demo video
 ```

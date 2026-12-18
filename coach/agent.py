@@ -186,16 +186,18 @@ def _client():
 
 
 def provider() -> str:
-    """'claude', 'gemini' or 'offline'. COACH_PROVIDER forces a choice; otherwise
-    the first engine with credentials wins."""
-    from . import gemini
+    """'claude', 'gemini', 'groq' or 'offline'. COACH_PROVIDER forces a choice; otherwise
+    the first engine with credentials wins, in that order."""
+    from . import gemini, groq_engine
     forced = os.environ.get("COACH_PROVIDER", "").lower()
-    if forced == "gemini" and gemini.available():
-        return "gemini"
+    if forced == "offline":
+        return "offline"
     if forced in ("", "claude") and _client() is not None:
         return "claude"
     if forced in ("", "gemini") and gemini.available():
         return "gemini"
+    if forced in ("", "groq") and groq_engine.available():
+        return "groq"
     return "offline"
 
 
@@ -204,23 +206,37 @@ def ai_available() -> bool:
 
 
 def model_name() -> str | None:
-    from . import gemini
+    from . import gemini, groq_engine
     p = provider()
-    return MODEL if p == "claude" else (gemini._resolved.get("model", gemini.MODEL) if p == "gemini" else None)
+    if p == "claude":
+        return MODEL
+    eng = {"gemini": gemini, "groq": groq_engine}.get(p)
+    return eng._resolved.get("model", eng.MODEL) if eng else None
 
 
-def _chat_gemini(customer_id, message, session_id, include_other_banks):
-    from . import gemini
+def _chat_other(engine: str, customer_id, message, session_id, include_other_banks):
+    """Gemini or Groq: same tools, prompt and guardrails; offline answer if the call fails."""
+    from . import gemini, groq_engine
+    mod = {"gemini": gemini, "groq": groq_engine}[engine]
     system = SYSTEM + "\n\n" + _context(customer_id, include_other_banks)
     try:
-        r = gemini.chat(customer_id, message, session_id, include_other_banks, system, run_tool, _strip_charts, A.clean)
+        r = mod.chat(customer_id, message, session_id, include_other_banks, system, run_tool, _strip_charts, A.clean)
     except Exception as e:
         fb = fallback_answer(customer_id, message)
-        fb["text"] += f"\n\n_(AI coach unavailable: {type(e).__name__}; showing a quick answer instead.)_"
+        fb["text"] += _unavailable_note(e)
         return {**fb, "session_id": session_id, "engine": "offline"}
     text, ups = _split_followups(r["text"])
+    if not text:
+        text = "I couldn't put an answer together for that. Could you rephrase it, or try one of these?"
+        ups = ups or ["Where does my money go?", "What is safe for me to spend this week?"]
     return {"text": text, "charts": r["charts"], "followups": ups, "tools": r["tools"],
-            "session_id": session_id, "engine": "gemini", "model": r["model"]}
+            "session_id": session_id, "engine": engine, "model": r["model"]}
+
+
+def _unavailable_note(e: Exception) -> str:
+    if "RateLimit" in type(e).__name__:
+        return "\n\n_(The AI coach has reached its usage limit for now, so this is a quick answer. Try again in a minute.)_"
+    return f"\n\n_(AI coach unavailable: {type(e).__name__}; showing a quick answer instead.)_"
 
 
 def _split_followups(text: str) -> tuple[str, list[str]]:
@@ -246,8 +262,8 @@ def chat(customer_id: str, message: str, session_id: str | None = None, include_
     p = provider()
     if p == "offline":
         return {**fallback_answer(customer_id, message), "session_id": session_id, "engine": "offline"}
-    if p == "gemini":
-        return _chat_gemini(customer_id, message, session_id, include_other_banks)
+    if p in ("gemini", "groq"):
+        return _chat_other(p, customer_id, message, session_id, include_other_banks)
     if len(SESSIONS) > 500:
         SESSIONS.pop(next(iter(SESSIONS)))
     sess = SESSIONS.setdefault(session_id, {"customer": customer_id, "messages": []})
@@ -259,6 +275,7 @@ def chat(customer_id: str, message: str, session_id: str | None = None, include_
     charts: list = []
     tools_used: list[str] = []
     msgs = sess["messages"]
+    start_len = len(msgs)
     msgs.append({"role": "user", "content": message})
     system = [{"type": "text", "text": SYSTEM},
               {"type": "text", "text": _context(customer_id, include_other_banks)}]
@@ -289,12 +306,17 @@ def chat(customer_id: str, message: str, session_id: str | None = None, include_
                                     "content": f"{type(e).__name__}: {e}"})
             msgs.append({"role": "user", "content": results})
         text = "".join(b.text for b in resp.content if b.type == "text")
+        if resp.stop_reason == "tool_use":  # ran out of tool rounds: close the open tool calls
+            msgs.append({"role": "assistant", "content": "I need a moment more to work that out."})
     except anthropic.APIError as e:
-        msgs.pop()  # keep history consistent
+        del msgs[start_len:]  # drop this whole turn so the next one starts from a valid history
         fb = fallback_answer(customer_id, message)
-        fb["text"] += f"\n\n_(AI coach unavailable: {type(e).__name__}; showing a quick answer instead.)_"
+        fb["text"] += _unavailable_note(e)
         return {**fb, "session_id": session_id, "engine": "offline"}
     text, ups = _split_followups(text)
+    if not text:
+        text = "I couldn't put an answer together for that. Could you rephrase it, or try one of these?"
+        ups = ups or ["Where does my money go?", "What is safe for me to spend this week?"]
     return {"text": text, "charts": charts, "followups": ups, "tools": tools_used,
             "session_id": session_id, "engine": "claude"}
 
@@ -327,7 +349,8 @@ def _period(msg: str) -> str | None:
 
 def _category(msg: str) -> str | None:
     for k in sorted(SYNONYMS, key=len, reverse=True):
-        if re.search(rf"\b{re.escape(k)}\b", msg):
+        # prefix match so Finnish case endings still hit: "woltiin", "taksilla", "kahviin"
+        if re.search(rf"\b{re.escape(k)}", msg):
             return SYNONYMS[k]
     return None
 
@@ -349,14 +372,16 @@ def fallback_answer(customer_id: str, message: str) -> dict:
                 f"Your typical everyday spending is {_eur(r['typical_weekly_everyday_spend'])}/week.")
         return {"text": text, "charts": [r["chart"]],
                 "followups": ["Where does my money go?", "What are my subscriptions?", "What kind of spender am I?"]}
-    if re.search(r"what if|could i save|reduce|cut|save if|vähentä", m):
-        pct = re.search(r"(\d+)\s*%", m)
-        pct = float(pct.group(1)) if pct else 20.0
+    if re.search(r"what if|could i save|reduce|\bcut|save if|vähentä|säästä", m):
+        pct = re.search(r"(\d+(?:[.,]\d+)?)\s*%", m)
+        pct = min(max(float(pct.group(1).replace(",", ".")), 1.0), 100.0) if pct else 20.0
         r = A.what_if(customer_id, pct, category=cat or "Restaurants")
         text = (f"You spend about **{_eur(r['monthly_now'])}/month** on {r['target']} "
                 f"({r['times_per_month']} times, avg {_eur(r['avg_ticket'])}).\n\n"
-                f"Cutting it by {pct:.0f}% saves **{_eur(r['monthly_saving'])}/month = {_eur(r['yearly_saving'])}/year** "
-                f"- that's {r['that_buys_per_year']}. That's roughly {r['fewer_purchases_per_month']} fewer purchases a month.\n\n"
+                f"Cutting it by {pct:.0f}% saves **{_eur(r['monthly_saving'])}/month = {_eur(r['yearly_saving'])}/year**"
+                + (f" - that's {r['that_buys_per_year']}" if r["that_buys_per_year"] else "") + "."
+                + (f" That's roughly {r['fewer_purchases_per_month']} fewer purchases a month."
+                   if r["fewer_purchases_per_month"] else "") + "\n\n"
                 f"Saved at 3%/year it grows to **{_eur(r['projection'][2]['with_interest'])} in 5 years** "
                 f"- that's **compound interest**: your interest earns interest too.")
         return {"text": text, "charts": [r["chart"]],
@@ -387,15 +412,24 @@ def fallback_answer(customer_id: str, message: str) -> dict:
                 + f"\n\nThat leaves about **{_eur(r['left_over_monthly_avg'])}/month**. Everyday spending is usually the most effective area to adjust.")
         return {"text": text, "charts": [r["chart"]],
                 "followups": ["What kind of spender am I?", "What is safe to spend this week?", "Show my everyday spending"]}
-    if cat or re.search(r"how much|spent|spend", m):
+    if cat or re.search(r"how much|spent|spend|paljonko|käytin|kulutin", m):
         period = _period(m) or "last_month"
-        merchant = None if cat else next((w for w in re.findall(r"\b[a-zåäö]{4,}\b", m)
-                                         if w not in {"much", "spend", "spent", "money", "month", "last", "this", "week"}), None)
-        r = A.query(customer_id, period=period, category=cat, merchant=merchant if not cat else None,
+        brand = re.search(r"\b(wolt|foodora|uber|bolt|alko|netflix|spotify)", m)  # a named merchant beats its category
+        if brand:
+            cat = None
+        merchant = brand.group(1) if brand else None if cat else next((w for w in re.findall(r"\b[a-zåäö]{4,}\b", m)
+                                         if w not in {"much", "spend", "spent", "money", "month", "last", "this", "week",
+                                                      "year", "paljonko", "käytin", "kulutin", "tänä", "vuonna",
+                                                      "viime", "kuussa", "rahaa"}), None)
+        r = A.query(customer_id, period=period, category=cat, merchant=merchant,
                     group_by="merchant" if cat else "category")
         what = cat or (merchant and merchant.title()) or "everything"
-        text = f"You spent **{_eur(r['total'])}** on {what} in {r['period']} across {r['count']} purchases"
-        text += f" (avg {_eur(r['avg_ticket'])})." if r["count"] else "."
+        if not r["count"]:
+            return {"text": f"I couldn't find any purchases matching **{what}** in {r['period']}. "
+                            "Try another word, or a longer period such as *this year*.",
+                    "charts": [], "followups": ["Where does my money go?", f"How much did I spend on {what.lower()} this year?"]}
+        text = (f"You spent **{_eur(r['total'])}** on {what} in {r['period']} across {r['count']} purchases"
+                f" (avg {_eur(r['avg_ticket'])}).")
         if r.get("transactions") and r["count"] <= 6:
             text += "\n" + "\n".join(f"- {t['date']} {t['merchant']} {_eur(t['amount'])}" for t in r["transactions"])
         return {"text": text, "charts": [r["chart"]] if r.get("chart") and r["count"] > 6 else [],

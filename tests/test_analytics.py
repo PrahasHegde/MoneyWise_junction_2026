@@ -98,3 +98,54 @@ def test_bad_inputs_raise_value_error():
 
 def test_clean_handles_nan():
     assert A.clean({"a": float("nan"), "b": [1.5]}) == {"a": None, "b": [1.5]}
+
+
+def test_inflight_result_is_not_cached_after_reclassify(monkeypatch):
+    """A computation that started before a re-classification must not be cached afterwards."""
+    real = A._spending
+
+    def slow(cid, banks):
+        out = real(cid, banks)
+        A.reclassify(cid, "regular", category="Gym & sports")  # lands while this request is "in flight"
+        return out
+
+    monkeypatch.setattr(A, "_spending", slow)
+    A.spending("aino")
+    monkeypatch.setattr(A, "_spending", real)
+    sp = A.spending("aino")
+    assert set(sp[sp["category"] == "Gym & sports"]["basket"]) == {"regular"}
+
+
+def test_overrides_survive_read_only_disk(monkeypatch, tmp_path):
+    ro = tmp_path / "file-not-dir"
+    ro.write_text("x")
+    monkeypatch.setattr(A, "OVERRIDES_FILE", ro / "overrides.json")  # parent is a file: every write fails
+    monkeypatch.setattr(A, "_OV_MEMORY", {})
+    A.reclassify("aino", "regular", category="Taxi")
+    sp = A.spending("aino")
+    assert set(sp[sp["category"] == "Taxi"]["basket"]) == {"regular"}
+
+
+@pytest.mark.parametrize("kw", [dict(reduce_pct=float("nan")), dict(basket="luxury"), dict(annual_return=3.0)])
+def test_what_if_rejects_bad_input(kw):
+    with pytest.raises(ValueError):
+        A.what_if("aino", **{"reduce_pct": 20, **kw})
+
+
+def test_what_if_clamps_and_handles_zero():
+    assert A.what_if("aino", 500, category="Restaurants")["reduce_pct"] == 100
+    r = A.what_if("aino", 0, category="Restaurants")
+    assert r["monthly_saving"] == 0 and r["that_buys_per_year"] is None
+
+
+def test_query_rejects_unknown_group_and_basket():
+    with pytest.raises(ValueError):
+        A.query("aino", group_by="planet")
+    with pytest.raises(ValueError):
+        A.query("aino", basket="luxury")
+
+
+def test_transactions_respects_limit_and_period():
+    assert len(A.transactions("aino", limit=-5)) == 1
+    rows = A.transactions("aino", limit=500, period="last_month")
+    assert rows and all(r["date"].startswith("2026-10") for r in rows)

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import threading
 from datetime import timedelta
 
 import numpy as np
@@ -48,25 +50,49 @@ KEYWORDS = [
 SMALL_STORES = re.compile(r"alepa|sale|k-market|r-kioski|kiosk", re.I)
 EXCLUDED = {"Income", "Savings transfer"}
 
-OVERRIDES_FILE = DATA_DIR / "overrides.json"
+def _overrides_path():
+    """data/overrides.json locally. Serverless hosts (Vercel, AWS Lambda) only allow
+    writes under /tmp, so use that there (or COACH_OVERRIDES to choose a path)."""
+    import pathlib
+    import tempfile
+    if os.environ.get("COACH_OVERRIDES"):
+        return pathlib.Path(os.environ["COACH_OVERRIDES"])
+    if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        return pathlib.Path(tempfile.gettempdir()) / "moneywise-overrides.json"
+    return DATA_DIR / "overrides.json"
+
+
+OVERRIDES_FILE = _overrides_path()
+_OV_LOCK = threading.Lock()
+_OV_MEMORY: dict = {}  # used if the file system refuses writes
 
 
 def _load_overrides() -> dict:
     try:
-        return json.loads(OVERRIDES_FILE.read_text("utf-8"))
+        data = json.loads(OVERRIDES_FILE.read_text("utf-8"))
+        data = data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        return {}
+        data = {}
+    for cid, ov in _OV_MEMORY.items():
+        data.setdefault(cid, {}).update(ov)
+    return data
 
 
 def set_override(customer_id: str, key: str, basket: str) -> dict:
     """key is 'category:<name>' or 'merchant:<name>'."""
     if basket not in BASKETS:
         raise ValueError(f"basket must be one of {list(BASKETS)}")
-    data = _load_overrides()
-    data.setdefault(customer_id, {})[key] = basket
-    _CACHE.clear()
-    OVERRIDES_FILE.parent.mkdir(exist_ok=True)
-    OVERRIDES_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
+    with _OV_LOCK:
+        data = _load_overrides()
+        data.setdefault(customer_id, {})[key] = basket
+        try:
+            OVERRIDES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = OVERRIDES_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), "utf-8")
+            tmp.replace(OVERRIDES_FILE)  # atomic: a crash never leaves half a file
+        except OSError:
+            _OV_MEMORY.setdefault(customer_id, {})[key] = basket  # read-only disk: keep it in memory
+        _invalidate(customer_id)
     return data[customer_id]
 
 
@@ -94,15 +120,33 @@ def _basket_for(row, recurring_merchants: set, ov: dict) -> tuple[str, str]:
 
 
 _CACHE: dict = {}
+_GEN = [0]  # bumped on every re-classification
+
+
+def _invalidate(customer_id: str | None = None) -> None:
+    """Drop cached data for one customer (or everyone); other customers stay warm."""
+    _GEN[0] += 1
+    for k in [k for k in _CACHE if customer_id is None or k[1] == customer_id]:
+        _CACHE.pop(k, None)
+
+
+def _cached(key, compute):
+    """Cache a result, unless the overrides changed while it was being computed
+    (a request already in flight must not store data labelled with the old baskets)."""
+    if key in _CACHE:
+        return _CACHE[key]
+    gen = _GEN[0]
+    val = compute()
+    if gen == _GEN[0]:
+        _CACHE[key] = val
+    return val
 
 
 def spending(customer_id: str, include_other_banks: bool = True) -> pd.DataFrame:
     """Outgoing spending (positive 'spend' column) with basket labels. Cached;
     the cache is cleared whenever the user re-classifies something."""
-    key = ("spending", customer_id, include_other_banks)
-    if key not in _CACHE:
-        _CACHE[key] = _spending(customer_id, include_other_banks)
-    return _CACHE[key].copy()
+    return _cached(("spending", customer_id, include_other_banks),
+                   lambda: _spending(customer_id, include_other_banks)).copy()
 
 
 def _spending(customer_id: str, include_other_banks: bool) -> pd.DataFrame:
@@ -170,6 +214,11 @@ def _r(x) -> float:
 GROUPS = {"category", "merchant", "basket", "month", "week", "weekday", "source_bank", "none"}
 
 
+def _check_basket(basket: str | None) -> None:
+    if basket and basket not in BASKETS:
+        raise ValueError(f"basket must be one of {list(BASKETS)}")
+
+
 def _any(col: pd.Series, terms: str) -> pd.Series:
     """Case-insensitive substring match; comma-separated terms are OR-ed
     ('Restaurants, Takeaway' matches both)."""
@@ -185,6 +234,9 @@ def query(customer_id: str, period: str | None = None, start: str | None = None,
           min_amount: float | None = None, max_amount: float | None = None,
           group_by: str = "category", top: int = 12, include_other_banks: bool = True) -> dict:
     """Free-form exploration of the user's own spending (the MyData tool)."""
+    _check_basket(basket)
+    if group_by not in GROUPS:
+        raise ValueError(f"group_by must be one of {sorted(GROUPS)}")
     s, e, label = resolve_period(period, start, end)
     df = spending(customer_id, include_other_banks)
     df = df[(df["date"] >= s) & (df["date"] <= e)]
@@ -203,7 +255,7 @@ def query(customer_id: str, period: str | None = None, start: str | None = None,
            "count": int(len(df)), "avg_ticket": _r(df["spend"].mean()) if len(df) else 0.0,
            "filters": {k: v for k, v in dict(category=category, merchant=merchant, basket=basket,
                                              min_amount=min_amount, max_amount=max_amount).items() if v is not None}}
-    gb = group_by if group_by in GROUPS else "category"
+    gb = group_by
     if gb != "none" and len(df):
         key = {"month": df["date"].dt.strftime("%Y-%m"),
                "week": df["date"].dt.strftime("%G-W%V"),
@@ -227,10 +279,7 @@ def query(customer_id: str, period: str | None = None, start: str | None = None,
 def recurring(customer_id: str, df: pd.DataFrame | None = None) -> list[dict]:
     """Merchants charged in >=3 different months at a stable amount."""
     if df is None:
-        key = ("recurring", customer_id)
-        if key not in _CACHE:
-            _CACHE[key] = _recurring(customer_df(customer_id))
-        return [dict(r) for r in _CACHE[key]]
+        return [dict(r) for r in _cached(("recurring", customer_id), lambda: _recurring(customer_df(customer_id)))]
     return _recurring(df)
 
 
@@ -399,6 +448,16 @@ def what_if(customer_id: str, reduce_pct: float = 20, category: str | None = Non
             lookback_months: int = 3) -> dict:
     """Simulate cutting spending in a category/merchant/basket by a percentage
     (or redirecting a fixed monthly amount) and project the savings."""
+    _check_basket(basket)
+    reduce_pct = float(reduce_pct)
+    if not math.isfinite(reduce_pct):
+        raise ValueError("reduce_pct must be a number between 0 and 100")
+    reduce_pct = min(max(reduce_pct, 0.0), 100.0)
+    annual_return = float(annual_return)
+    if not math.isfinite(annual_return) or not -0.5 < annual_return <= 0.5:
+        raise ValueError("annual_return must be a yearly rate such as 0.03 (3%)")
+    if extra_monthly is not None and (not math.isfinite(float(extra_monthly)) or extra_monthly < 0):
+        raise ValueError("extra_monthly must be a positive amount")
     df = spending(customer_id)
     s, e, label = resolve_period(f"last_{lookback_months}_months" if lookback_months in (3, 6, 12) else "last_3_months")
     d = df[(df["date"] >= s) & (df["date"] <= e)]
@@ -419,7 +478,7 @@ def what_if(customer_id: str, reduce_pct: float = 20, category: str | None = Non
     saving = extra_monthly if extra_monthly is not None else monthly_now * reduce_pct / 100
     proj = [{"years": y, "saved": _r(saving * 12 * y), "with_interest": _r(_future_value(saving, y, annual_return))}
             for y in (1, 3, 5, 10)]
-    eq = [txt for amt, txt in EQUIVALENTS if saving * 12 >= amt][-1:] or ["a nice dinner out"]
+    eq = [txt for amt, txt in EQUIVALENTS if saving * 12 >= amt][-1:] or (["a nice dinner out"] if saving * 12 >= 10 else [None])
     return {"target": target, "based_on": label, "monthly_now": _r(monthly_now), "times_per_month": round(visits, 1),
             "avg_ticket": _r(ticket), "reduce_pct": reduce_pct, "monthly_saving": _r(saving),
             "yearly_saving": _r(saving * 12), "fewer_purchases_per_month": round(saving / ticket, 1) if ticket else None,
@@ -557,8 +616,14 @@ def monthly_trend(customer_id: str) -> dict:
                                                    for b in BASKETS}}
 
 
-def transactions(customer_id: str, limit: int = 60, basket: str | None = None, q: str | None = None) -> list[dict]:
-    sp = spending(customer_id)
+def transactions(customer_id: str, limit: int = 60, basket: str | None = None, q: str | None = None,
+                 period: str | None = None, include_other_banks: bool = True) -> list[dict]:
+    _check_basket(basket)
+    limit = min(max(int(limit), 1), 500)
+    sp = spending(customer_id, include_other_banks)
+    if period:
+        s, e, _ = resolve_period(period)
+        sp = sp[(sp["date"] >= s) & (sp["date"] <= e)]
     if basket:
         sp = sp[sp["basket"] == basket]
     if q:
